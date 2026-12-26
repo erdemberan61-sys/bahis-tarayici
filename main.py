@@ -6,6 +6,8 @@ from datetime import datetime, timezone, timedelta
 
 import certifi
 import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
@@ -437,10 +439,16 @@ class BahisApp(App):
                     "/tr/sportsbook/football/today/__data.json",
                     "/tr/sportsbook/football/tomorrow/__data.json",
                 ]
+                son_hata = ""
                 for yol in kok_yollar:
                     try:
-                        r = session.get(base + yol, timeout=12)
+                        try:
+                            r = session.get(base + yol, timeout=12)
+                        except requests.exceptions.SSLError:
+                            session.verify = False
+                            r = session.get(base + yol, timeout=12)
                         if r.status_code != 200:
+                            son_hata = f"HTTP {r.status_code} ({yol})"
                             continue
                         tum_turnuvalar.update(turnuva_bul(r.text))
                         ham = r.json()
@@ -450,11 +458,13 @@ class BahisApp(App):
                             veriler = [ham]
                         for m in iteratif_topla(veriler, lambda d: d.get("sport") == "Football" and isinstance(d.get("competitors"), list) and "startTime" in d):
                             aday_ekle(m)
-                    except Exception:
+                    except Exception as e:
+                        son_hata = f"{type(e).__name__}: {str(e)[:80]}"
                         continue
 
                 if not tum_turnuvalar:
-                    self._durum_yaz(aktif_no, market, "Hata: Lig listesi alınamadı (Site no veya interneti kontrol edin).")
+                    detay = f" [{son_hata}]" if son_hata else " [Bos yanit]"
+                    self._durum_yaz(aktif_no, market, f"Hata: Lig listesi alınamadı{detay}")
                     return
 
                 tamamlanan = set()
