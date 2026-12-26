@@ -1,4 +1,5 @@
 [app]
+android.add_src = java_src
 title = Bahis Tarayici
 package.name = bahistarayici
 package.domain = com.erdemberan
