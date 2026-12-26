@@ -47,6 +47,65 @@ HDRS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 13; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
 }
 
+
+import json as _json
+
+class _NativeYanit:
+    def __init__(self, status_code, text):
+        self.status_code = status_code
+        self.text = text or ""
+
+    def json(self):
+        return _json.loads(self.text)
+
+def _android_http_get(url, headers=None, timeout=12):
+    from jnius import autoclass
+    URL = autoclass("java.net.URL")
+    BufferedReader = autoclass("java.io.BufferedReader")
+    InputStreamReader = autoclass("java.io.InputStreamReader")
+    StringBuilder = autoclass("java.lang.StringBuilder")
+
+    conn = URL(url).openConnection()
+    conn.setRequestMethod("GET")
+    conn.setConnectTimeout(int(timeout * 1000))
+    conn.setReadTimeout(int(timeout * 1000))
+    conn.setInstanceFollowRedirects(True)
+
+    for k, v in (headers or {}).items():
+        if str(k).lower() != "accept-encoding":
+            conn.setRequestProperty(str(k), str(v))
+
+    code = int(conn.getResponseCode())
+    stream = conn.getInputStream() if 200 <= code < 400 else conn.getErrorStream()
+    sb = StringBuilder()
+    if stream is not None:
+        reader = BufferedReader(InputStreamReader(stream, "UTF-8"))
+        try:
+            while True:
+                satir = reader.readLine()
+                if satir is None:
+                    break
+                sb.append(satir)
+                sb.append("\n")
+        finally:
+            reader.close()
+    conn.disconnect()
+    return _NativeYanit(code, sb.toString())
+
+def akilli_get(session, url, headers=None, timeout=12):
+    tum_hdrs = dict(session.headers)
+    if headers:
+        tum_hdrs.update(headers)
+    try:
+        return _android_http_get(url, tum_hdrs, timeout)
+    except Exception:
+        pass
+    try:
+        return session.get(url, headers=headers, timeout=timeout)
+    except requests.exceptions.SSLError:
+        session.verify = False
+        return session.get(url, headers=headers, timeout=timeout)
+
 ORTAK_ONBELLEK = {"ts": 0, "no": "", "lig": 0, "adaylar": [], "detay": {}}
 
 
@@ -185,7 +244,7 @@ def mac_detay_cek(session, base, mid):
         return ORTAK_ONBELLEK["detay"][mid]
     for deneme in range(4):
         try:
-            r2 = session.get(f"{base}/tr/sportsbook/fixture/{mid}/__data.json", headers=HDRS, timeout=12)
+            r2 = akilli_get(session, f"{base}/tr/sportsbook/fixture/{mid}/__data.json", headers=HDRS, timeout=12)
             if r2.status_code == 200:
                 ham = r2.json()
                 veriler = [devalue_coz(n["data"]) for n in ham.get("nodes", []) if n and n.get("type") == "data"]
@@ -452,11 +511,7 @@ class BahisApp(App):
                 hatalar = []
                 for yol in kok_yollar:
                     try:
-                        try:
-                            r = session.get(base + yol, timeout=12)
-                        except requests.exceptions.SSLError:
-                            session.verify = False
-                            r = session.get(base + yol, timeout=12)
+                        r = akilli_get(session, base + yol, timeout=12)
                         if r.status_code != 200:
                             hatalar.append(f"{yol.split('/')[-2]}:{r.status_code}")
                             continue
@@ -482,7 +537,7 @@ class BahisApp(App):
                 def lig_cek(tid):
                     for deneme in range(4):
                         try:
-                            r = session.get(f"{base}/api/client/v4/offer/competitions/{tid}?first=500", timeout=12)
+                            r = akilli_get(session, f"{base}/api/client/v4/offer/competitions/{tid}?first=500", timeout=12)
                             if r.status_code == 200:
                                 return tid, r.text, r.json()
                             if r.status_code == 429:
