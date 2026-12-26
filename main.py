@@ -49,6 +49,7 @@ HDRS = {
 
 
 
+
 import json as _json
 import urllib.parse as _up
 
@@ -107,10 +108,39 @@ def _wv_baslat(hedef_base):
     if hata["msg"]:
         raise RuntimeError(hata["msg"])
 
-def _android_webview_get(url, headers=None, timeout=15):
-    from jnius import autoclass, PythonJavaClass, java_method
+def _wv_js_ve_baslik(js, bekle_sn=0.25):
     from android.runnable import run_on_ui_thread
+    ev = threading.Event()
+    sonuc = {"t": ""}
 
+    @run_on_ui_thread
+    def _calistir():
+        try:
+            wv = _WV_DURUM["webview"]
+            if js:
+                wv.evaluateJavascript(js, None)
+        finally:
+            ev.set()
+
+    @run_on_ui_thread
+    def _oku():
+        try:
+            wv = _WV_DURUM["webview"]
+            t = wv.getTitle()
+            sonuc["t"] = "" if t is None else str(t)
+        finally:
+            ev.set()
+
+    _calistir()
+    ev.wait(3)
+    if bekle_sn > 0:
+        time.sleep(bekle_sn)
+    ev.clear()
+    _oku()
+    ev.wait(3)
+    return sonuc["t"]
+
+def _android_webview_get(url, headers=None, timeout=15):
     p = _up.urlparse(url)
     base = f"{p.scheme}://{p.netloc}"
 
@@ -118,75 +148,71 @@ def _android_webview_get(url, headers=None, timeout=15):
         yeni_mi = _WV_DURUM["hazir_url"] != base
         _wv_baslat(base)
         if yeni_mi:
-            time.sleep(4.0)
+            time.sleep(4.5)
 
-        ev = threading.Event()
-        sonuc = {"code": 0, "text": ""}
-
-        class _Cb(PythonJavaClass):
-            __javainterfaces__ = ["android/webkit/ValueCallback"]
-            __javacontext__ = "app"
-
-            @java_method("(Ljava/lang/Object;)V")
-            def onReceiveValue(self, val):
-                try:
-                    raw = _json.loads(val) if val else ""
-                    if isinstance(raw, str) and raw.startswith("{"):
-                        obj = _json.loads(raw)
-                        sonuc["code"] = int(obj.get("status", 0))
-                        sonuc["text"] = obj.get("body", "")
-                    else:
-                        sonuc["code"] = 0
-                        sonuc["text"] = str(raw)
-                except Exception as e:
-                    sonuc["code"] = 0
-                    sonuc["text"] = f"CB_ERR:{e}"
-                ev.set()
-
-        cb = _Cb()
         url_js = _json.dumps(url)
         hdrs_js = _json.dumps({
             "X-Betr-Brand": "youwin",
             "X-Betr-Language": "tr",
             "Accept": "application/json, text/plain, */*",
         })
-        js = f"""
+        baslat_js = f"""
         (function() {{
-            window.__py_res = null;
+            window.__py_str = null;
+            window.__py_status = 0;
+            document.title = 'PYWAIT';
             fetch({url_js}, {{ credentials: 'include', headers: {hdrs_js} }})
               .then(function(r) {{
+                  window.__py_status = r.status;
                   return r.text().then(function(t) {{
-                      window.__py_res = JSON.stringify({{status: r.status, body: t}});
+                      window.__py_str = t || '';
+                      document.title = 'PYRDY:' + r.status + ':' + window.__py_str.length;
                   }});
               }})
               .catch(function(e) {{
-                  window.__py_res = JSON.stringify({{status: -1, body: String(e)}});
+                  window.__py_str = String(e);
+                  window.__py_status = -1;
+                  document.title = 'PYRDY:-1:' + window.__py_str.length;
               }});
-            return "OK";
         }})()
         """
+        _wv_js_ve_baslik(baslat_js, bekle_sn=0.05)
 
-        @run_on_ui_thread
-        def _calistir():
-            wv = _WV_DURUM["webview"]
-            wv.evaluateJavascript(js, None)
-
-        @run_on_ui_thread
-        def _oku():
-            wv = _WV_DURUM["webview"]
-            wv.evaluateJavascript("window.__py_res || ''", cb)
-
-        _calistir()
         bitis = time.time() + timeout
+        durum_kodu = 0
+        toplam_uz = 0
         while time.time() < bitis:
-            time.sleep(0.4)
-            ev.clear()
-            _oku()
-            if not ev.wait(2):
-                continue
-            if sonuc["code"] != 0:
-                return _NativeYanit(sonuc["code"], sonuc["text"])
-        return _NativeYanit(504, "WV_TIMEOUT")
+            t = _wv_js_ve_baslik("", bekle_sn=0.35)
+            if t.startswith("PYRDY:"):
+                parcalar = t.split(":")
+                if len(parcalar) >= 3:
+                    durum_kodu = int(parcalar[1])
+                    toplam_uz = int(parcalar[2])
+                    break
+
+        if durum_kodu == 0:
+            return _NativeYanit(504, "WV_TIMEOUT")
+
+        if toplam_uz == 0:
+            return _NativeYanit(durum_kodu, "")
+
+        parca_boy = 16000
+        birlesen = []
+        idx = 0
+        while idx < toplam_uz:
+            imza = f"PYP:{idx}:"
+            js_p = f"document.title = '{imza}' + window.__py_str.slice({idx}, {idx + parca_boy});"
+            t = _wv_js_ve_baslik(js_p, bekle_sn=0.08)
+            for _ in range(8):
+                if t.startswith(imza):
+                    break
+                t = _wv_js_ve_baslik("", bekle_sn=0.1)
+            if not t.startswith(imza):
+                return _NativeYanit(502, f"WV_CHUNK_ERR:{idx}")
+            birlesen.append(t[len(imza):])
+            idx += parca_boy
+
+        return _NativeYanit(durum_kodu, "".join(birlesen))
 
 def akilli_get(session, url, headers=None, timeout=12):
     try:
