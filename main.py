@@ -34,8 +34,17 @@ MARKET_BILGI = {
 HDRS = {
     "X-Betr-Brand": "youwin",
     "X-Betr-Language": "tr",
-    "Accept": "application/json",
-    "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Cache-Control": "no-cache",
+    "Pragma": "no-cache",
+    "Sec-Ch-Ua": '"Chromium";v="120", "Not:A-Brand";v="99", "Google Chrome";v="120"',
+    "Sec-Ch-Ua-Mobile": "?1",
+    "Sec-Ch-Ua-Platform": '"Android"',
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
 }
 
 ORTAK_ONBELLEK = {"ts": 0, "no": "", "lig": 0, "adaylar": [], "detay": {}}
@@ -401,6 +410,7 @@ class BahisApp(App):
             su_an = datetime.now(TR_TZ)
             session = requests.Session()
             session.headers.update(HDRS)
+            session.headers.update({"Referer": f"{base}/tr/sportsbook/football", "Origin": base})
             session.verify = certifi.where()
 
             simdi_ts = time.time()
@@ -439,7 +449,7 @@ class BahisApp(App):
                     "/tr/sportsbook/football/today/__data.json",
                     "/tr/sportsbook/football/tomorrow/__data.json",
                 ]
-                son_hata = ""
+                hatalar = []
                 for yol in kok_yollar:
                     try:
                         try:
@@ -448,7 +458,7 @@ class BahisApp(App):
                             session.verify = False
                             r = session.get(base + yol, timeout=12)
                         if r.status_code != 200:
-                            son_hata = f"HTTP {r.status_code} ({yol})"
+                            hatalar.append(f"{yol.split('/')[-2]}:{r.status_code}")
                             continue
                         tum_turnuvalar.update(turnuva_bul(r.text))
                         ham = r.json()
@@ -459,11 +469,11 @@ class BahisApp(App):
                         for m in iteratif_topla(veriler, lambda d: d.get("sport") == "Football" and isinstance(d.get("competitors"), list) and "startTime" in d):
                             aday_ekle(m)
                     except Exception as e:
-                        son_hata = f"{type(e).__name__}: {str(e)[:80]}"
+                        hatalar.append(f"{type(e).__name__}")
                         continue
 
                 if not tum_turnuvalar:
-                    detay = f" [{son_hata}]" if son_hata else " [Bos yanit]"
+                    detay = f" [{' | '.join(hatalar)}]" if hatalar else " [Bos yanit]"
                     self._durum_yaz(aktif_no, market, f"Hata: Lig listesi alınamadı{detay}")
                     return
 
