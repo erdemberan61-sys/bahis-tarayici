@@ -608,7 +608,7 @@ class BahisApp(App):
                     try:
                         r = akilli_get(session, base + yol, timeout=12)
                         if r.status_code != 200:
-                            hatalar.append(f"{yol.split('/')[-2]}:{r.status_code}")
+                            hatalar.append(f"{yol.split('/')[-2]}:{r.status_code}({(r.text or '')[:120]})")
                             continue
                         tum_turnuvalar.update(turnuva_bul(r.text))
                         ham = r.json()
