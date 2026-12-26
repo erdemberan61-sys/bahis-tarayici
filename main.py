@@ -48,7 +48,9 @@ HDRS = {
 }
 
 
+
 import json as _json
+import urllib.parse as _up
 
 class _NativeYanit:
     def __init__(self, status_code, text):
@@ -58,48 +60,141 @@ class _NativeYanit:
     def json(self):
         return _json.loads(self.text)
 
-def _android_http_get(url, headers=None, timeout=12):
+_WV_DURUM = {"webview": None, "hazir_url": "", "kilit": threading.Lock()}
+
+def _wv_baslat(hedef_base):
     from jnius import autoclass
-    URL = autoclass("java.net.URL")
-    BufferedReader = autoclass("java.io.BufferedReader")
-    InputStreamReader = autoclass("java.io.InputStreamReader")
-    StringBuilder = autoclass("java.lang.StringBuilder")
+    from android.runnable import run_on_ui_thread
 
-    conn = URL(url).openConnection()
-    conn.setRequestMethod("GET")
-    conn.setConnectTimeout(int(timeout * 1000))
-    conn.setReadTimeout(int(timeout * 1000))
-    conn.setInstanceFollowRedirects(True)
+    PythonActivity = autoclass("org.kivy.android.PythonActivity")
+    WebView = autoclass("android.webkit.WebView")
+    WebViewClient = autoclass("android.webkit.WebViewClient")
+    CookieManager = autoclass("android.webkit.CookieManager")
+    View = autoclass("android.view.View")
+    LayoutParams = autoclass("android.view.ViewGroup$LayoutParams")
 
-    for k, v in (headers or {}).items():
-        if str(k).lower() != "accept-encoding":
-            conn.setRequestProperty(str(k), str(v))
+    event = threading.Event()
+    hata = {"msg": ""}
 
-    code = int(conn.getResponseCode())
-    stream = conn.getInputStream() if 200 <= code < 400 else conn.getErrorStream()
-    sb = StringBuilder()
-    if stream is not None:
-        reader = BufferedReader(InputStreamReader(stream, "UTF-8"))
+    @run_on_ui_thread
+    def _kur():
         try:
-            while True:
-                satir = reader.readLine()
-                if satir is None:
-                    break
-                sb.append(satir)
-                sb.append("\n")
-        finally:
-            reader.close()
-    conn.disconnect()
-    return _NativeYanit(code, sb.toString())
+            act = PythonActivity.mActivity
+            wv = _WV_DURUM["webview"]
+            if wv is None:
+                wv = WebView(act)
+                s = wv.getSettings()
+                s.setJavaScriptEnabled(True)
+                s.setDomStorageEnabled(True)
+                s.setDatabaseEnabled(True)
+                s.setUserAgentString(HDRS["User-Agent"])
+                CookieManager.getInstance().setAcceptCookie(True)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(wv, True)
+                wv.setWebViewClient(WebViewClient())
+                wv.setVisibility(View.GONE)
+                act.addContentView(wv, LayoutParams(1, 1))
+                _WV_DURUM["webview"] = wv
+            if _WV_DURUM["hazir_url"] != hedef_base:
+                wv.loadUrl(hedef_base + "/tr/sportsbook/football")
+                _WV_DURUM["hazir_url"] = hedef_base
+            event.set()
+        except Exception as e:
+            hata["msg"] = f"WV_INIT:{type(e).__name__}:{e}"
+            event.set()
+
+    _kur()
+    event.wait(10)
+    if hata["msg"]:
+        raise RuntimeError(hata["msg"])
+
+def _android_webview_get(url, headers=None, timeout=15):
+    from jnius import autoclass, PythonJavaClass, java_method
+    from android.runnable import run_on_ui_thread
+
+    p = _up.urlparse(url)
+    base = f"{p.scheme}://{p.netloc}"
+
+    with _WV_DURUM["kilit"]:
+        yeni_mi = _WV_DURUM["hazir_url"] != base
+        _wv_baslat(base)
+        if yeni_mi:
+            time.sleep(4.0)
+
+        ev = threading.Event()
+        sonuc = {"code": 0, "text": ""}
+
+        class _Cb(PythonJavaClass):
+            __javainterfaces__ = ["android/webkit/ValueCallback"]
+            __javacontext__ = "app"
+
+            @java_method("(Ljava/lang/Object;)V")
+            def onReceiveValue(self, val):
+                try:
+                    raw = _json.loads(val) if val else ""
+                    if isinstance(raw, str) and raw.startswith("{"):
+                        obj = _json.loads(raw)
+                        sonuc["code"] = int(obj.get("status", 0))
+                        sonuc["text"] = obj.get("body", "")
+                    else:
+                        sonuc["code"] = 0
+                        sonuc["text"] = str(raw)
+                except Exception as e:
+                    sonuc["code"] = 0
+                    sonuc["text"] = f"CB_ERR:{e}"
+                ev.set()
+
+        cb = _Cb()
+        url_js = _json.dumps(url)
+        hdrs_js = _json.dumps({
+            "X-Betr-Brand": "youwin",
+            "X-Betr-Language": "tr",
+            "Accept": "application/json, text/plain, */*",
+        })
+        js = f"""
+        (function() {{
+            window.__py_res = null;
+            fetch({url_js}, {{ credentials: 'include', headers: {hdrs_js} }})
+              .then(function(r) {{
+                  return r.text().then(function(t) {{
+                      window.__py_res = JSON.stringify({{status: r.status, body: t}});
+                  }});
+              }})
+              .catch(function(e) {{
+                  window.__py_res = JSON.stringify({{status: -1, body: String(e)}});
+              }});
+            return "OK";
+        }})()
+        """
+
+        @run_on_ui_thread
+        def _calistir():
+            wv = _WV_DURUM["webview"]
+            wv.evaluateJavascript(js, None)
+
+        @run_on_ui_thread
+        def _oku():
+            wv = _WV_DURUM["webview"]
+            wv.evaluateJavascript("window.__py_res || ''", cb)
+
+        _calistir()
+        bitis = time.time() + timeout
+        while time.time() < bitis:
+            time.sleep(0.4)
+            ev.clear()
+            _oku()
+            if not ev.wait(2):
+                continue
+            if sonuc["code"] != 0:
+                return _NativeYanit(sonuc["code"], sonuc["text"])
+        return _NativeYanit(504, "WV_TIMEOUT")
 
 def akilli_get(session, url, headers=None, timeout=12):
-    tum_hdrs = dict(session.headers)
-    if headers:
-        tum_hdrs.update(headers)
     try:
-        return _android_http_get(url, tum_hdrs, timeout)
-    except Exception:
-        pass
+        from kivy.utils import platform
+        if platform == "android":
+            return _android_webview_get(url, headers=headers, timeout=max(timeout, 15))
+    except Exception as e:
+        return _NativeYanit(500, f"WV_EXC:{type(e).__name__}:{e}")
     try:
         return session.get(url, headers=headers, timeout=timeout)
     except requests.exceptions.SSLError:
