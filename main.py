@@ -62,15 +62,25 @@ class _NativeYanit:
     def json(self):
         return _json.loads(self.text)
 
-def _android_webview_get(url, headers=None, timeout=15):
-    from jnius import autoclass
-    PythonActivity = autoclass("org.kivy.android.PythonActivity")
-    WvFetcher = autoclass("com.erdemberan.bahistarayici.WvFetcher")
+_JAVA_REF = {"act": None, "wv": None}
 
+def _java_hazirla():
+    if _JAVA_REF["wv"] is not None:
+        return
+    from kivy.utils import platform
+    if platform != "android":
+        return
+    from jnius import autoclass
+    _JAVA_REF["act"] = autoclass("org.kivy.android.PythonActivity").mActivity
+    _JAVA_REF["wv"] = autoclass("com.erdemberan.bahistarayici.WvFetcher")
+
+def _android_webview_get(url, headers=None, timeout=15):
+    if _JAVA_REF["wv"] is None:
+        _java_hazirla()
     p = _up.urlparse(url)
     base = f"{p.scheme}://{p.netloc}"
     ua = HDRS.get("User-Agent", "")
-    raw = WvFetcher.fetchSync(PythonActivity.mActivity, base, url, ua, int(timeout * 1000))
+    raw = _JAVA_REF["wv"].fetchSync(_JAVA_REF["act"], base, url, ua, int(timeout * 1000))
     obj = _json.loads(str(raw))
     return _NativeYanit(int(obj.get("status", 500)), obj.get("body", ""))
 
@@ -438,6 +448,7 @@ class BahisApp(App):
         self.durum.text = f"hepsibahis{no}.com • Tarama başlatılıyor..."
         self.liste.clear_widgets()
 
+        _java_hazirla()
         threading.Thread(target=self._arka_plan, args=(aktif_no, market, no, min_oran, baslik, zorla), daemon=True).start()
 
     def _durum_yaz(self, aktif_no, market, metin):
